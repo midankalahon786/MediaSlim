@@ -1,51 +1,54 @@
 # MediaSlim
 
-A lightweight Windows desktop utility for compressing and merging PDFs, images, video, and audio. Built with C++20, FLTK, and SQLite3, and packaged with its required CLI tools so everything works offline out of the box.
+A lightweight, offline Windows desktop utility for compressing, merging, and converting PDFs, images, audio, video, and documents—built with C++20 and FLTK 1.4.5.
+
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-blue)
+![Version](https://img.shields.io/badge/version-v1.2.1-brightgreen)
+![Built with](https://img.shields.io/badge/C%2B%2B-20-informational)
 
 ## Features
 
-- **Compress & Merge:** Compress PDFs (Ghostscript + QPDF), images, video, and audio (FFmpeg); merge multiple PDFs, video, or audio files.
-- **Target Size Reducer:** Binary-search reduction for PDFs and images to hit an exact target size (KB or MB).
-- **Drag & Drop:** Drop supported files directly into the **Process** tab or pick them via the file chooser.
-- **Recent Files History:** Searchable and filterable SQLite log (`Documents\MediaSlim\history.db`) showing size savings, with one-click open, reveal in Explorer, delete, and clean-missing actions.
-- **Clean Output Layout:** Processed files are organized automatically under `Downloads\MediaSlim\YYYY-MM\{pdfs,images,media}\`.
-- **Single-Instance Guard:** Launching the app again brings the existing window to focus instead of opening a duplicate.
+### Compress & Target Size
+- **PDF, image, audio, and video compression** with presets (*Small (Max Savings)*, *Balanced (Daily)*, *High Quality*).
+- **Target Size mode** to shrink files toward a specific KB/MB limit.
+
+### Merge
+- Combine multiple files directly from the **Process** tab with drag-and-drop support.
+
+### Convert (`ConvertEngine.hpp`)
+- **Image → Image:** Convert between `png`, `jpg`, `webp`, `bmp`, and `tiff` via bundled FFmpeg.
+- **Image(s) → PDF:** Combine single or multiple images into a multi-page PDF using a built-in pure C++ PDF 1.4 writer (with FFmpeg pre-conversion for non-JPEG inputs).
+- **PDF → Image / Text:** Export PDF pages to `png`/`jpg` or extract text to `txt` via bundled Ghostscript.
+- **Document Conversion:** Convert between `docx`, `odt`, `rtf`, `html`, `md`, and `txt` via bundled **Pandoc** (`dist\tools\pandoc\pandoc.exe`). For PDF inputs, text is extracted first with Ghostscript (`txtwrite`) before being passed to Pandoc (text only; complex layouts and images do not carry over).
+
+### Desktop UX
+- **Live progress tracking** with an animated progress bar, percentage readout, elapsed timer, and a dedicated status line.
+- **Open Folder completion popup** that opens File Explorer with the output file highlighted.
+- **Recent Files history** backed by SQLite3.
+- **Responsive layout** with a `900×600` minimum window size for clean resizing and maximizing.
+- **Check for Updates** button using native WinHTTP against GitHub Releases.
+- **Single-instance guard** on Windows with custom app icon (`mediaslim.ico`).
 
 ## Installation
 
-1. Download **`MediaSlim-Setup-1.0.0.exe`** from the [Releases](https://github.com/midankalahon786/MediaSlim/releases) page.
-2. Run the installer. All runtime dependencies are bundled into the install directory—no separate setup or `PATH` changes required.
-3. Launch **MediaSlim** from the Start Menu or desktop shortcut.
+1. Download the latest **`MediaSlim-Setup-1.2.1.exe`** from the [Releases](https://github.com/midankalahon786/MediaSlim/releases) page.
+2. Run the installer. All required runtime tools are bundled automatically under `{app}\tools\`:
+   - `ffmpeg` (`ffmpeg.exe`)
+   - `qpdf` (`qpdf.exe`)
+   - `gs` (`gswin64c.exe`, `gsdll64.dll`, `lib/`)
+   - `pandoc` (`pandoc.exe`)
 
-> **Note:** Windows Defender SmartScreen may display an *Unknown publisher* prompt on first run because the installer is unsigned. Click **More info → Run anyway**.
+> **Windows SmartScreen note:** Because releases are currently unsigned, Windows Defender SmartScreen may display an *Unknown publisher* prompt on first launch. Click **More info → Run anyway** if you downloaded the installer directly from this repository's Releases page.
 
-## Bundled Dependencies
-
-The Windows installer bundles the following portable tools under `tools\` (resolved at runtime via `ToolPaths.hpp`, with `PATH` fallback for local dev builds):
-
-| Tool | Purpose |
-| --- | --- |
-| **FFmpeg** (`ffmpeg.exe`) | Image, video, and audio compression/merging |
-| **Ghostscript** (`gswin64c.exe`, `gsdll64.dll`, `lib\`) | PDF compression and image downsampling |
-| **QPDF** (`qpdf.exe` + runtime DLLs) | PDF merging and lossless optimization pass |
-
-If you redistribute modified installers, please include the corresponding license notices for FFmpeg (GPL) and Ghostscript (AGPL).
-
-## Building from Source
+## Building from Source (Windows)
 
 ### Prerequisites
-- Windows (x64)
-- CMake 3.20+
-- Visual Studio with MSVC C++20 support
-- Optional for packaging: [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+- Visual Studio 2022 / 2026 (MSVC C++20 toolset)
+- CMake
+- Runtime tools placed in `dist\tools\` (`ffmpeg`, `qpdf`, `gs`, `pandoc`) or available on `PATH`
 
-### Build Steps
-
+### Build & Run
 ```powershell
-git clone [https://github.com/midankalahon786/MediaSlim.git](https://github.com/midankalahon786/MediaSlim.git)
-cd MediaSlim
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-
-The compiled executable will be located in `build\Release\MediaSlim.exe`. 
-You can run it directly or package it with Inno Setup using the provided `MediaSlim.iss` script.
+cmake --build build --config Release --parallel
+Copy-Item "build\Release\MediaSlim.exe" "dist\MediaSlim.exe" -Force
