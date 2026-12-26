@@ -79,7 +79,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path `
             "dist\tools\ffmpeg", `
             "dist\tools\qpdf", `
-            "dist\tools\gs" | Out-Null
+            "dist\tools\gs", `
+            "dist\tools\pandoc" | Out-Null
 
           # 1. FFmpeg
           $ffmpegPath = (Get-Command ffmpeg -ErrorAction Stop).Source
@@ -108,6 +109,10 @@ jobs:
             Copy-Item "$($gsRoot.FullName)\lib" "dist\tools\gs\lib" -Recurse -Force
           }
 
+          # 4. Pandoc
+          $pandocPath = (Get-Command pandoc -ErrorAction Stop).Source
+          Copy-Item "$pandocPath" "dist\tools\pandoc\pandoc.exe" -Force
+
           Write-Host "Staged files:"
           Get-ChildItem "dist\tools" -Recurse -File | Select-Object FullName
 
@@ -129,10 +134,23 @@ jobs:
           }
           & $iscc "/DMyAppVersion=${{ steps.version.outputs.ver }}" "installer.iss"
 
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.ver }}"
+          $content = Get-Content "CHANGELOG.md" -Raw
+          $pattern = "(?ms)^##\s+\[?v?$([regex]::Escape($ver))\]?.*?\r?\n(.*?)(?=^##\s|\z)"
+          if ($content -match $pattern) {
+            $matches[1].Trim() | Set-Content "RELEASE_NOTES.md" -Encoding UTF8
+          } else {
+            "Release ${{ steps.version.outputs.tag }}" | Set-Content "RELEASE_NOTES.md" -Encoding UTF8
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: MediaSlim ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: true # keeps GitHub's commit/PR list below your notes
           files: installer_out/MediaSlim-Setup-${{ steps.version.outputs.ver }}.exe
