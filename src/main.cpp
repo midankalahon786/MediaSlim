@@ -28,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+#include "core/UpdateChecker.hpp"
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -502,6 +504,43 @@ static void onCleanMissing(Fl_Widget *, void *userdata)
     fl_message("Removed %d missing %s from history.", count, count == 1 ? "entry" : "entries");
 }
 
+static void showUpdateResult(void *data)
+{
+    auto *res = static_cast<UpdateChecker::Result *>(data);
+    if (!res->ok)
+    {
+        fl_alert("Update check failed:\n%s", res->error.c_str());
+    }
+    else if (res->updateAvailable)
+    {
+        int choice = fl_choice(
+            "A new version of MediaSlim is available!\n\nCurrent: v%s\nLatest:  %s",
+            "Later",
+            "Open Download Page",
+            nullptr,
+            res->currentVersion.c_str(),
+            res->latestVersion.c_str());
+        if (choice == 1)
+        {
+            UpdateChecker::openUrl(res->releaseUrl);
+        }
+    }
+    else
+    {
+        fl_message("You are up to date (v%s).", res->currentVersion.c_str());
+    }
+    delete res;
+}
+
+static void onCheckUpdates(Fl_Widget *, void *)
+{
+    std::thread([]()
+                {
+        auto* res = new UpdateChecker::Result(UpdateChecker::checkLatestRelease());
+        Fl::awake(showUpdateResult, res); })
+        .detach();
+}
+
 int main(int argc, char **argv)
 {
 
@@ -625,6 +664,11 @@ int main(int argc, char **argv)
 
     recentTab->end();
     tabs->end();
+
+    auto *btnUpdates = new Fl_Button(755, 11, 130, 22, "Check for Updates");
+    btnUpdates->labelsize(11);
+    btnUpdates->callback(onCheckUpdates);
+
     window->resizable(tabs);
     window->end();
 

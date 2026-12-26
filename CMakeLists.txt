@@ -66,6 +66,9 @@ target_link_libraries(MediaSlim PRIVATE
     Threads::Threads
 )
 
+set(MEDIASLIM_VERSION "1.0.1" CACHE STRING "Application version")
+target_compile_definitions(MediaSlim PRIVATE MEDIASLIM_VERSION="${MEDIASLIM_VERSION}")
+
 # Hide the console window on Windows Release builds (optional)
 if(WIN32)
     set_target_properties(MediaSlim PROPERTIES
