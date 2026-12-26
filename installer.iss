@@ -3,7 +3,7 @@
 #endif
 
 [Setup]
-AppId={8E3F2A1B-4C5D-4E6F-9A7B-1C2D3E4F5A6B}
+AppId={{8E3F2A1B-4C5D-4E6F-9A7B-1C2D3E4F5A6B}
 AppName=MediaSlim
 AppVersion={#MyAppVersion}
 DefaultDirName={autopf}\MediaSlim
