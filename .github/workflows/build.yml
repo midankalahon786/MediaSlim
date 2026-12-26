@@ -1,0 +1,30 @@
+name: Build MediaSlim
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build MediaSlim (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Upload MediaSlim.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaSlim-windows-x64
+          path: build/Release/MediaSlim.exe
+          if-no-files-found: error
