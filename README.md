@@ -1,53 +1,51 @@
 # MediaSlim
 
-A lightweight, fast desktop utility written in **C++20** and **FLTK 1.4** for compressing, resizing, and merging PDFs, images, and multimedia files—with a built-in **Recent Files** organizer to track every conversion and space saved.
-
-Built for daily use with minimal bloat: C++ handles the UI, job queue, and SQLite history, while battle-tested CLI engines (`ffmpeg`, `ghostscript`, `qpdf`) do the heavy lifting safely in background subprocesses.
-
----
+A lightweight Windows desktop utility for compressing and merging PDFs, images, video, and audio. Built with C++20, FLTK, and SQLite3, and packaged with its required CLI tools so everything works offline out of the box.
 
 ## Features
 
-- **Compress & Shrink:** Reduce file sizes for PDFs, images, videos, and audio using three simple presets (*Small*, *Balanced*, *High Quality*).
-- **Merge:** Losslessly combine multiple PDFs via `qpdf`, or concatenate compatible video/audio files via `ffmpeg`.
-- **Drag & Drop UI:** Simple two-tab FLTK interface (**Process** and **Recent Files**) that stays responsive while heavy jobs run on a background worker thread.
-- **Built-in File Organizer:** Automatically saves outputs into organized folders (e.g., `output/YYYY-MM/{pdfs,images,media}/`) without overwriting originals.
-- **Conversion History:** Local SQLite database (`history.db`) tracks original vs. final size, compression savings, date, and quick actions (*Open File*, *Open Folder*, *Delete Entry*, *Clean Missing*).
+- **Compress & Merge:** Compress PDFs (Ghostscript + QPDF), images, video, and audio (FFmpeg); merge multiple PDFs, video, or audio files.
+- **Target Size Reducer:** Binary-search reduction for PDFs and images to hit an exact target size (KB or MB).
+- **Drag & Drop:** Drop supported files directly into the **Process** tab or pick them via the file chooser.
+- **Recent Files History:** Searchable and filterable SQLite log (`Documents\MediaSlim\history.db`) showing size savings, with one-click open, reveal in Explorer, delete, and clean-missing actions.
+- **Clean Output Layout:** Processed files are organized automatically under `Downloads\MediaSlim\YYYY-MM\{pdfs,images,media}\`.
+- **Single-Instance Guard:** Launching the app again brings the existing window to focus instead of opening a duplicate.
 
----
+## Installation
 
-## Architecture
+1. Download **`MediaSlim-Setup-1.0.0.exe`** from the [Releases](https://github.com/midankalahon786/MediaSlim/releases) page.
+2. Run the installer. All runtime dependencies are bundled into the install directory—no separate setup or `PATH` changes required.
+3. Launch **MediaSlim** from the Start Menu or desktop shortcut.
 
-The codebase is split into four thin layers:
+> **Note:** Windows Defender SmartScreen may display an *Unknown publisher* prompt on first run because the installer is unsigned. Click **More info → Run anyway**.
 
-- **`src/ui/`** — FLTK 1.4 two-tab window, drag-and-drop zone, preset selectors, progress bar, and searchable `Fl_Table_Row` history view.
-- **`src/core/`** — File-type routing, single background worker thread (`std::thread` + `Fl::awake()`), job states, and `std::filesystem` utilities.
-- **`src/engines/`** — Thin subprocess adapters (`ProcessRunner`, `PdfEngine`, `MediaEngine`, `ImageEngine`) wrapping system CLI tools.
-- **`src/storage/`** — `HistoryDB` wrapper around the SQLite3 amalgamation (`history.db`).
+## Bundled Dependencies
 
-### Project Layout
+The Windows installer bundles the following portable tools under `tools\` (resolved at runtime via `ToolPaths.hpp`, with `PATH` fallback for local dev builds):
 
-```text
-MediaSlim/
-├── CMakeLists.txt
-├── README.md
-├── third_party/
-│   ├── sqlite3.c
-│   └── sqlite3.h
-└── src/
-    ├── main.cpp
-    ├── core/
-    │   ├── FileUtils.hpp / .cpp
-    │   ├── JobQueue.hpp / .cpp
-    │   └── TaskTypes.hpp
-    ├── engines/
-    │   ├── ProcessRunner.hpp / .cpp
-    │   ├── PdfEngine.hpp / .cpp
-    │   ├── MediaEngine.hpp / .cpp
-    │   └── ImageEngine.hpp / .cpp
-    ├── storage/
-    │   └── HistoryDB.hpp / .cpp
-    └── ui/
-        ├── MainWindow.hpp / .cpp
-        ├── ProcessPanel.hpp / .cpp
-        └── RecentFilesPanel.hpp / .cpp
+| Tool | Purpose |
+| --- | --- |
+| **FFmpeg** (`ffmpeg.exe`) | Image, video, and audio compression/merging |
+| **Ghostscript** (`gswin64c.exe`, `gsdll64.dll`, `lib\`) | PDF compression and image downsampling |
+| **QPDF** (`qpdf.exe` + runtime DLLs) | PDF merging and lossless optimization pass |
+
+If you redistribute modified installers, please include the corresponding license notices for FFmpeg (GPL) and Ghostscript (AGPL).
+
+## Building from Source
+
+### Prerequisites
+- Windows (x64)
+- CMake 3.20+
+- Visual Studio with MSVC C++20 support
+- Optional for packaging: [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+
+### Build Steps
+
+```powershell
+git clone [https://github.com/midankalahon786/MediaSlim.git](https://github.com/midankalahon786/MediaSlim.git)
+cd MediaSlim
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+
+The compiled executable will be located in `build\Release\MediaSlim.exe`. 
+You can run it directly or package it with Inno Setup using the provided `MediaSlim.iss` script.
