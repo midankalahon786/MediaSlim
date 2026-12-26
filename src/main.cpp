@@ -1,3 +1,9 @@
+#if defined(_WIN32) && defined(_DEBUG)
+#define _CRTDBG_MAP_ALLOC
+#include <cstdlib>
+#include <crtdbg.h>
+#endif
+
 #include <FL/Fl.H>
 #include <FL/Fl_Window.H>
 #include <FL/Fl_Tabs.H>
@@ -14,6 +20,7 @@
 #include "engines/PdfEngine.hpp"
 #include "engines/ImageEngine.hpp"
 #include "engines/MediaEngine.hpp"
+#include "engines/ConvertEngine.hpp"
 #include "storage/HistoryDB.hpp"
 #include "ui/RecentFilesTable.hpp"
 #include "ui/FileDropList.hpp"
@@ -68,6 +75,8 @@ namespace
             return "video";
         if (MediaEngine::isAudioExtension(ext))
             return "audio";
+        if (ConvertEngine::isDocumentExtension(ext))
+            return "document";
         return "unknown";
     }
 
@@ -149,6 +158,7 @@ struct AppState
 
     Fl_Input *targetSizeInput = nullptr;
     Fl_Choice *targetUnitChoice = nullptr;
+    Fl_Choice *convertFormatChoice = nullptr;
 
     Fl_Progress *progress = nullptr;
     Fl_Box *statusBox = nullptr;
@@ -289,7 +299,6 @@ static void onJobFinished(void *data)
         {
             openFolderSelecting(info->result.outputPath);
         }
-        fl_message("%s", msg.c_str());
     }
     else
     {
@@ -297,7 +306,7 @@ static void onJobFinished(void *data)
         app->progress->copy_label("Failed");
         app->statusBox->copy_label(("Failed after " + formatElapsed(elapsed)).c_str());
 
-        // Show only the tail of the log where FFmpeg/GS/QPDF print the actual error
+        // Show only the tail of the log where FFmpeg/GS/QPDF/LibreOffice print the actual error
         std::string err = info->result.output;
         if (err.size() > 600)
         {
@@ -344,10 +353,11 @@ static void onAddFiles(Fl_Widget *, void *userdata)
     auto *app = static_cast<AppState *>(userdata);
 
     Fl_Native_File_Chooser chooser;
-    chooser.title("Select PDF, Image, Video, or Audio Files");
+    chooser.title("Select PDF, Document, Image, Video, or Audio Files");
     chooser.type(Fl_Native_File_Chooser::BROWSE_MULTI_FILE);
     chooser.filter(
-        "Supported Files\t*.{pdf,jpg,jpeg,png,webp,bmp,tif,tiff,mp4,mkv,mov,avi,webm,wmv,m4v,mp3,wav,m4a,flac,aac,ogg,opus}\n"
+        "Supported Files\t*.{pdf,doc,docx,odt,rtf,xls,xlsx,ods,csv,ppt,pptx,odp,txt,html,htm,md,jpg,jpeg,png,webp,bmp,tif,tiff,mp4,mkv,mov,avi,webm,wmv,m4v,mp3,wav,m4a,flac,aac,ogg,opus}\n"
+        "Documents\t*.{pdf,doc,docx,odt,rtf,xls,xlsx,ods,csv,ppt,pptx,odp,txt,html,htm,md}\n"
         "PDF Files\t*.pdf\n"
         "Images\t*.{jpg,jpeg,png,webp,bmp,tif,tiff}\n"
         "Video\t*.{mp4,mkv,mov,avi,webm,wmv,m4v}\n"
@@ -367,19 +377,30 @@ static void onAddFiles(Fl_Widget *, void *userdata)
 static void onActionChanged(Fl_Widget *, void *userdata)
 {
     auto *app = static_cast<AppState *>(userdata);
-    bool isTarget = (app->actionChoice->value() == 2);
+    int act = app->actionChoice->value();
+    bool isTarget = (act == 2);
+    bool isConvert = (act == 3);
+
+    if (isTarget || isConvert)
+        app->presetChoice->deactivate();
+    else
+        app->presetChoice->activate();
+
     if (isTarget)
     {
-        app->presetChoice->deactivate();
         app->targetSizeInput->activate();
         app->targetUnitChoice->activate();
     }
     else
     {
-        app->presetChoice->activate();
         app->targetSizeInput->deactivate();
         app->targetUnitChoice->deactivate();
     }
+
+    if (isConvert)
+        app->convertFormatChoice->activate();
+    else
+        app->convertFormatChoice->deactivate();
 }
 
 static void onClearFiles(Fl_Widget *, void *userdata)
@@ -403,10 +424,88 @@ static void onRun(Fl_Widget *, void *userdata)
         return;
     }
 
-    int action = app->actionChoice->value(); // 0 = Compress, 1 = Merge, 2 = Target Size
+    int action = app->actionChoice->value(); // 0 = Compress, 1 = Merge, 2 = Target Size, 3 = Convert
     Preset preset = selectedPreset(app->presetChoice);
     std::vector<std::string> files = app->selectedFiles;
     std::string type = detectFileType(files.front());
+
+    // Action 3: Convert
+    if (action == 3)
+    {
+        const char *fmtTxt = app->convertFormatChoice->text();
+        std::string targetFmt = fmtTxt ? fmtTxt : "pdf";
+        bool targetIsImage = (targetFmt == "png" || targetFmt == "jpg" ||
+                              targetFmt == "webp" || targetFmt == "bmp" ||
+                              targetFmt == "tiff");
+
+        if (type == "video" || type == "audio")
+        {
+            fl_alert("Convert currently supports PDF, Document, and Image files.");
+            return;
+        }
+        if (type == "image" && !targetIsImage && targetFmt != "pdf")
+        {
+            fl_alert("Image files can be converted to pdf, png, jpg, webp, bmp, or tiff.");
+            return;
+        }
+
+        std::string fileName = fs::path(files.front()).filename().string();
+        startProgressUI(app, "Converting " + type + " to " + targetFmt + "...", fileName);
+
+        std::thread([app, type, targetFmt, targetIsImage, files = std::move(files)]()
+                    {
+            auto *done = new JobFinishedData{};
+            done->app = app;
+            done->entry.fileType = type;
+            done->entry.operation = "convert";
+            done->entry.preset = "to-" + targetFmt;
+            done->entry.createdAt = HistoryDB::currentTimestamp();
+            done->entry.originalPath = files.front();
+            done->entry.originalSize = (type == "image" && targetFmt == "pdf")
+                                           ? totalFileSize(files)
+                                           : totalFileSize({files.front()});
+            done->label = "Convert to " + targetFmt;
+
+            if (type == "image" && targetFmt == "pdf")
+            {
+                done->result = ConvertEngine::imagesToPdf(files, AppPaths::ffmpegPath());
+            }
+            else if (type == "image" && targetIsImage)
+            {
+                done->result = ConvertEngine::convertImage(
+                    files.front(), AppPaths::ffmpegPath(), targetFmt);
+            }
+            else if (type == "pdf" && (targetFmt == "png" || targetFmt == "jpg"))
+            {
+                done->result = ConvertEngine::pdfToImages(
+                    files.front(), AppPaths::gsPath(), targetFmt);
+            }
+            else if (type == "pdf" && targetFmt == "txt")
+            {
+                done->result = ConvertEngine::pdfToText(
+                    files.front(), AppPaths::gsPath());
+            }
+            else
+            {
+                done->result = ConvertEngine::convertDocument(
+                    files.front(),
+                    targetFmt,
+                    AppPaths::pandocPath(),
+                    AppPaths::gsPath());
+            }
+
+            done->entry.outputPath = done->result.outputPath;
+            Fl::awake(onJobFinished, done); })
+            .detach();
+        return;
+    }
+
+    // Guard document files from Compress / Merge / Target Size
+    if (type == "document")
+    {
+        fl_alert("Office document files are only supported with the Convert action.");
+        return;
+    }
 
     if (action == 1)
     {
@@ -626,6 +725,10 @@ static void onCheckUpdates(Fl_Widget *, void *)
 int main(int argc, char **argv)
 {
 
+#if defined(_WIN32) && defined(_DEBUG)
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
+#endif
+
 #ifdef _WIN32
     HANDLE singleInstanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\MediaSlim_SingleInstance_Mutex");
     if (singleInstanceMutex && GetLastError() == ERROR_ALREADY_EXISTS)
@@ -665,7 +768,7 @@ int main(int argc, char **argv)
     processTab->begin();
 
     auto *dropHint = new Fl_Box(30, 48, 840, 22,
-                                "Drag & drop PDF, Image, Video, or Audio files into the box below (or click Add Files...)");
+                                "Drag & drop PDF, Document, Image, Video, or Audio files below (or click Add Files...)");
     dropHint->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
     dropHint->labelsize(12);
 
@@ -688,6 +791,7 @@ int main(int argc, char **argv)
     app.actionChoice->add("Compress");
     app.actionChoice->add("Merge");
     app.actionChoice->add("Target Size");
+    app.actionChoice->add("Convert");
     app.actionChoice->value(0);
     app.actionChoice->callback(onActionChanged, &app);
 
@@ -704,7 +808,7 @@ int main(int argc, char **argv)
     processRow->resizable(processSpacer);
     processRow->end();
 
-    // Row 2: Target Size input (left)  |  spacer (right)
+    // Row 2: Target Size + Convert Format (left)  |  spacer (right)
     auto *targetRow = new Fl_Group(30, 330, 840, 30);
     targetRow->begin();
 
@@ -718,7 +822,22 @@ int main(int argc, char **argv)
     app.targetUnitChoice->value(0);
     app.targetUnitChoice->deactivate();
 
-    auto *targetSpacer = new Fl_Box(300, 330, 570, 30); // absorbs horizontal resize
+    app.convertFormatChoice = new Fl_Choice(410, 330, 110, 30, "Format:");
+    app.convertFormatChoice->add("pdf");
+    app.convertFormatChoice->add("docx");
+    app.convertFormatChoice->add("txt");
+    app.convertFormatChoice->add("odt");
+    app.convertFormatChoice->add("rtf");
+    app.convertFormatChoice->add("html");
+    app.convertFormatChoice->add("png");
+    app.convertFormatChoice->add("jpg");
+    app.convertFormatChoice->add("webp");
+    app.convertFormatChoice->add("bmp");
+    app.convertFormatChoice->add("tiff");
+    app.convertFormatChoice->value(0);
+    app.convertFormatChoice->deactivate();
+
+    auto *targetSpacer = new Fl_Box(530, 330, 340, 30); // absorbs horizontal resize
 
     targetRow->resizable(targetSpacer);
     targetRow->end();
@@ -819,6 +938,7 @@ int main(int argc, char **argv)
 
     window->show(argc, argv);
     int rc = Fl::run();
+    delete window;
 #ifdef _WIN32
     if (singleInstanceMutex)
     {

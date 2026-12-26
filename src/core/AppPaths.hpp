@@ -44,6 +44,22 @@ namespace AppPaths
         }
         return fs::current_path();
     }
+
+    inline fs::path exeDir()
+    {
+        wchar_t buf[MAX_PATH] = {};
+        DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+        if (len > 0 && len < MAX_PATH)
+        {
+            return fs::path(wideToUtf8(buf)).parent_path();
+        }
+        return fs::current_path();
+    }
+#else
+    inline fs::path exeDir()
+    {
+        return fs::current_path();
+    }
 #endif
 
     inline fs::path dataDir()
@@ -73,6 +89,33 @@ namespace AppPaths
         std::error_code ec;
         fs::create_directories(dir, ec);
         return dir;
+    }
+
+    inline std::string ffmpegPath()
+    {
+        std::error_code ec;
+        fs::path bundled = exeDir() / "tools" / "ffmpeg" / "ffmpeg.exe";
+        if (fs::exists(bundled, ec))
+            return bundled.string();
+        return "ffmpeg";
+    }
+
+    inline std::string gsPath()
+    {
+        std::error_code ec;
+        fs::path bundled = exeDir() / "tools" / "gs" / "gswin64c.exe";
+        if (fs::exists(bundled, ec))
+            return bundled.string();
+        return "gswin64c";
+    }
+
+    inline std::string pandocPath()
+    {
+        std::error_code ec;
+        fs::path bundled = exeDir() / "tools" / "pandoc" / "pandoc.exe";
+        if (fs::exists(bundled, ec))
+            return bundled.string();
+        return "pandoc";
     }
 
 } // namespace AppPaths

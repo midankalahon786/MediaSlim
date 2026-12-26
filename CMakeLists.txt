@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MediaSlim VERSION 0.1.0 LANGUAGES C CXX)
+project(MediaSlim VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,7 +66,15 @@ target_link_libraries(MediaSlim PRIVATE
     Threads::Threads
 )
 
-set(MEDIASLIM_VERSION "1.0.1" CACHE STRING "Application version")
+if(WIN32)
+    target_link_libraries(MediaSlim PRIVATE
+        winhttp
+        shell32
+        ole32
+    )
+endif()
+
+set(MEDIASLIM_VERSION "1.2.0" CACHE STRING "Application version")
 target_compile_definitions(MediaSlim PRIVATE MEDIASLIM_VERSION="${MEDIASLIM_VERSION}")
 
 # Hide the console window on Windows Release builds (optional)
