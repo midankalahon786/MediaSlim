@@ -67,9 +67,9 @@ jobs:
       - name: Install bundled dependencies and Inno Setup
         shell: pwsh
         run: |
-          choco install ffmpeg qpdf ghostscript.app pandoc innosetup -y --no-progress
+          choco install ffmpeg qpdf pandoc innosetup -y --no-progress
           $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                      [System.Environment]::GetEnvironmentVariable("Path", "User")
+                   [System.Environment]::GetEnvironmentVariable("Path", "User")
 
       - name: Stage runtime tools into dist\tools
         shell: pwsh
@@ -97,16 +97,16 @@ jobs:
             Copy-Item -Destination "dist\tools\qpdf\" -Force
 
           # 3. Ghostscript
-          $gsRoot = Get-ChildItem "C:\Program Files\gs" -Directory |
-            Sort-Object Name -Descending |
-            Select-Object -First 1
-          if (-not $gsRoot) {
-            throw "Ghostscript installation folder not found under C:\Program Files\gs"
-          }
-          Copy-Item "$($gsRoot.FullName)\bin\gswin64c.exe" "dist\tools\gs\" -Force
-          Copy-Item "$($gsRoot.FullName)\bin\gsdll64.dll"  "dist\tools\gs\" -Force
-          if (Test-Path "$($gsRoot.FullName)\lib") {
-            Copy-Item "$($gsRoot.FullName)\lib" "dist\tools\gs\lib" -Recurse -Force
+          $gsUrl = "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10081/gs10081w64.exe"
+          $gsInstaller = "$env:TEMP\gs10081w64.exe"
+          $gsExtract = "$env:TEMP\gs_extract"
+          Invoke-WebRequest -Uri $gsUrl -OutFile $gsInstaller -UseBasicParsing
+          7z x $gsInstaller "-o$gsExtract" -y | Out-Null
+
+          Copy-Item "$gsExtract\bin\gswin64c.exe" "dist\tools\gs\" -Force
+          Copy-Item "$gsExtract\bin\gsdll64.dll"  "dist\tools\gs\" -Force
+          if (Test-Path "$gsExtract\lib") {
+            Copy-Item "$gsExtract\lib" "dist\tools\gs\lib" -Recurse -Force
           }
 
           # 4. Pandoc
