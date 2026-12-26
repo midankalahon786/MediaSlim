@@ -18,17 +18,19 @@
 #include "ui/RecentFilesTable.hpp"
 #include "ui/FileDropList.hpp"
 #include "core/AppPaths.hpp"
+#include "core/UpdateChecker.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
-
-#include "core/UpdateChecker.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -140,7 +142,6 @@ struct AppState
     Fl_Choice *presetChoice = nullptr;
     Fl_Button *runBtn = nullptr;
     Fl_Button *addFilesBtn = nullptr;
-    Fl_Progress *progress = nullptr;
 
     Fl_Input *searchInput = nullptr;
     Fl_Choice *filterChoice = nullptr;
@@ -148,6 +149,11 @@ struct AppState
 
     Fl_Input *targetSizeInput = nullptr;
     Fl_Choice *targetUnitChoice = nullptr;
+
+    Fl_Progress *progress = nullptr;
+    Fl_Box *statusBox = nullptr;
+    std::string activeJobLabel;
+    std::chrono::steady_clock::time_point jobStartTime;
 };
 
 static void addFilePaths(AppState *app, const std::vector<std::string> &paths)
@@ -184,10 +190,75 @@ struct JobFinishedData
     std::string label;
 };
 
+static std::string formatElapsed(double seconds)
+{
+    int total = static_cast<int>(seconds);
+    int mins = total / 60;
+    int secs = total % 60;
+    char buf[32];
+    if (mins > 0)
+        std::snprintf(buf, sizeof(buf), "%dm %02ds", mins, secs);
+    else
+        std::snprintf(buf, sizeof(buf), "%ds", secs);
+    return buf;
+}
+
+static void onProgressTick(void *userdata)
+{
+    auto *app = static_cast<AppState *>(userdata);
+    if (!app->isBusy)
+        return;
+
+    double elapsed = std::chrono::duration<double>(
+                         std::chrono::steady_clock::now() - app->jobStartTime)
+                         .count();
+
+    // Smoothly approach 92% without stalling at 50%
+    double pct = 92.0 * (1.0 - std::exp(-elapsed / 12.0));
+    if (pct < 5.0)
+        pct = 5.0;
+
+    app->progress->value(pct);
+
+    char barLabel[96];
+    std::snprintf(barLabel, sizeof(barLabel), "%s  (%.0f%%)", app->activeJobLabel.c_str(), pct);
+    app->progress->copy_label(barLabel);
+
+    std::string status = "Working... Elapsed: " + formatElapsed(elapsed);
+    app->statusBox->copy_label(status.c_str());
+    app->statusBox->redraw();
+
+    Fl::repeat_timeout(0.25, onProgressTick, app);
+}
+
+static void startProgressUI(AppState *app, const std::string &jobLabel, const std::string &fileSummary)
+{
+    app->isBusy = true;
+    app->activeJobLabel = jobLabel;
+    app->jobStartTime = std::chrono::steady_clock::now();
+    app->runBtn->deactivate();
+    app->addFilesBtn->deactivate();
+
+    app->progress->value(5.0);
+    app->progress->copy_label((jobLabel + "  (5%)").c_str());
+
+    if (app->statusBox)
+    {
+        app->statusBox->copy_label(("Processing: " + fileSummary + "  |  Elapsed: 0s").c_str());
+    }
+
+    Fl::add_timeout(0.25, onProgressTick, app);
+}
+
 static void onJobFinished(void *data)
 {
     auto *info = static_cast<JobFinishedData *>(data);
     AppState *app = info->app;
+
+    Fl::remove_timeout(onProgressTick, app);
+    double elapsed = std::chrono::duration<double>(
+                         std::chrono::steady_clock::now() - app->jobStartTime)
+                         .count();
 
     app->isBusy = false;
     app->runBtn->activate();
@@ -204,22 +275,35 @@ static void onJobFinished(void *data)
         refreshRecentTable(app);
 
         app->progress->value(100.0);
-        app->progress->copy_label("Done!");
+        app->progress->copy_label("Done (100%)");
 
         std::string saved = HistoryDB::formatSavings(info->entry.originalSize, info->entry.finalSize);
-        std::string msg = info->label + " complete!\n" + saved;
-        if (!info->result.output.empty())
+        std::string status = "Done in " + formatElapsed(elapsed) + "  |  " + saved;
+        app->statusBox->copy_label(status.c_str());
+
+        std::string msg = info->label + " complete in " + formatElapsed(elapsed) + "!\n" +
+                          saved + "\n\nSaved to:\n" + info->result.outputPath;
+
+        int choice = fl_choice("%s", "OK", "Open Folder", nullptr, msg.c_str());
+        if (choice == 1)
         {
-            msg += "\n" + info->result.output;
+            openFolderSelecting(info->result.outputPath);
         }
-        msg += "\nSaved to:\n" + info->result.outputPath;
         fl_message("%s", msg.c_str());
     }
     else
     {
         app->progress->value(0.0);
         app->progress->copy_label("Failed");
-        std::string msg = info->label + " failed:\n" + info->result.output;
+        app->statusBox->copy_label(("Failed after " + formatElapsed(elapsed)).c_str());
+
+        // Show only the tail of the log where FFmpeg/GS/QPDF print the actual error
+        std::string err = info->result.output;
+        if (err.size() > 600)
+        {
+            err = "...\n" + err.substr(err.size() - 600);
+        }
+        std::string msg = info->label + " failed:\n" + err;
         fl_alert("%s", msg.c_str());
     }
 
@@ -319,7 +403,7 @@ static void onRun(Fl_Widget *, void *userdata)
         return;
     }
 
-    int action = app->actionChoice->value(); // 0 = Compress, 1 = Merge
+    int action = app->actionChoice->value(); // 0 = Compress, 1 = Merge, 2 = Target Size
     Preset preset = selectedPreset(app->presetChoice);
     std::vector<std::string> files = app->selectedFiles;
     std::string type = detectFileType(files.front());
@@ -365,46 +449,44 @@ static void onRun(Fl_Widget *, void *userdata)
                                  : 1024LL;
         int64_t targetBytes = static_cast<int64_t>(val * static_cast<double>(multiplier));
 
-        app->isBusy = true;
-        app->runBtn->deactivate();
-        app->addFilesBtn->deactivate();
-        app->progress->value(50.0);
-        app->progress->copy_label(("Reducing " + type + " to target size...").c_str());
+        std::string fileName = fs::path(files.front()).filename().string();
+        startProgressUI(app, "Reducing " + type + " to target size...", fileName);
 
         std::thread([app, type, targetBytes, files = std::move(files)]()
                     {
-        auto* done = new JobFinishedData{};
-        done->app = app;
-        done->entry.fileType = type;
-        done->entry.operation = "target-size";
-        done->entry.preset = std::to_string(targetBytes / 1024) + "KB";
-        done->entry.createdAt = HistoryDB::currentTimestamp();
-        done->entry.originalPath = files.front();
-        done->entry.originalSize = totalFileSize({files.front()});
+            auto *done = new JobFinishedData{};
+            done->app = app;
+            done->entry.fileType = type;
+            done->entry.operation = "target-size";
+            done->entry.preset = std::to_string(targetBytes / 1024) + "KB";
+            done->entry.createdAt = HistoryDB::currentTimestamp();
+            done->entry.originalPath = files.front();
+            done->entry.originalSize = totalFileSize({files.front()});
 
-        if (type == "pdf") {
-            done->label = "PDF Target Size Reduction";
-            done->result = PdfEngine::reduceToTargetSize(files.front(), targetBytes);
-        } else {
-            done->label = "Image Target Size Reduction";
-            done->result = ImageEngine::reduceToTargetSize(files.front(), targetBytes);
-        }
-        done->entry.outputPath = done->result.outputPath;
-        Fl::awake(onJobFinished, done); })
+            if (type == "pdf") {
+                done->label = "PDF Target Size Reduction";
+                done->result = PdfEngine::reduceToTargetSize(files.front(), targetBytes);
+            } else {
+                done->label = "Image Target Size Reduction";
+                done->result = ImageEngine::reduceToTargetSize(files.front(), targetBytes);
+            }
+            done->entry.outputPath = done->result.outputPath;
+            Fl::awake(onJobFinished, done); })
             .detach();
         return;
     }
 
-    app->isBusy = true;
-    app->runBtn->deactivate();
-    app->addFilesBtn->deactivate();
-    app->progress->value(50.0);
-    app->progress->copy_label(action == 0 ? ("Compressing " + type + "...").c_str()
-                                          : ("Merging " + type + "...").c_str());
+    std::string jobLabel = (action == 0)
+                               ? ("Compressing " + type + "...")
+                               : ("Merging " + std::to_string(files.size()) + " " + type + " files...");
+    std::string fileSummary = (action == 0)
+                                  ? fs::path(files.front()).filename().string()
+                                  : (std::to_string(files.size()) + " files");
+    startProgressUI(app, jobLabel, fileSummary);
 
     std::thread([app, action, preset, type, files = std::move(files)]()
                 {
-        auto* done = new JobFinishedData{};
+        auto *done = new JobFinishedData{};
         done->app = app;
         done->entry.fileType = type;
         done->entry.preset = presetName(preset);
@@ -536,7 +618,7 @@ static void onCheckUpdates(Fl_Widget *, void *)
 {
     std::thread([]()
                 {
-        auto* res = new UpdateChecker::Result(UpdateChecker::checkLatestRelease());
+        auto *res = new UpdateChecker::Result(UpdateChecker::checkLatestRelease());
         Fl::awake(showUpdateResult, res); })
         .detach();
 }
@@ -591,16 +673,23 @@ int main(int argc, char **argv)
     app.fileList->onFilesDropped([&app](const std::vector<std::string> &dropped)
                                  { addFilePaths(&app, dropped); });
 
+    auto *processRow = new Fl_Group(30, 285, 840, 36);
+    processRow->begin();
+
     app.addFilesBtn = new Fl_Button(30, 285, 120, 36, "Add Files...");
     app.addFilesBtn->callback(onAddFiles, &app);
 
     auto *clearBtn = new Fl_Button(160, 285, 80, 36, "Clear");
     clearBtn->callback(onClearFiles, &app);
 
+    auto *processSpacer = new Fl_Box(240, 285, 10, 36); // absorbs horizontal resize
+
     app.actionChoice = new Fl_Choice(305, 285, 140, 36, "Action:");
     app.actionChoice->add("Compress");
     app.actionChoice->add("Merge");
+    app.actionChoice->add("Target Size");
     app.actionChoice->value(0);
+    app.actionChoice->callback(onActionChanged, &app);
 
     app.presetChoice = new Fl_Choice(515, 285, 210, 36, "Preset:");
     app.presetChoice->add("Small (Max Savings)");
@@ -608,8 +697,16 @@ int main(int argc, char **argv)
     app.presetChoice->add("High Quality");
     app.presetChoice->value(1);
 
-    app.actionChoice->add("Target Size");
-    app.actionChoice->callback(onActionChanged, &app);
+    app.runBtn = new Fl_Button(750, 285, 120, 36, "Run");
+    app.runBtn->labelfont(FL_BOLD);
+    app.runBtn->callback(onRun, &app);
+
+    processRow->resizable(processSpacer);
+    processRow->end();
+
+    // Row 2: Target Size input (left)  |  spacer (right)
+    auto *targetRow = new Fl_Group(30, 330, 840, 30);
+    targetRow->begin();
 
     app.targetSizeInput = new Fl_Input(110, 330, 100, 30, "Target Size:");
     app.targetSizeInput->value("200");
@@ -621,20 +718,32 @@ int main(int argc, char **argv)
     app.targetUnitChoice->value(0);
     app.targetUnitChoice->deactivate();
 
-    app.runBtn = new Fl_Button(750, 285, 120, 36, "Run");
-    app.runBtn->labelfont(FL_BOLD);
-    app.runBtn->callback(onRun, &app);
+    auto *targetSpacer = new Fl_Box(300, 330, 570, 30); // absorbs horizontal resize
+
+    targetRow->resizable(targetSpacer);
+    targetRow->end();
 
     app.progress = new Fl_Progress(30, 378, 840, 28, "Idle");
     app.progress->minimum(0.0);
     app.progress->maximum(100.0);
     app.progress->value(0.0);
+    app.progress->selection_color(fl_rgb_color(46, 134, 222));
+    app.progress->labelcolor(FL_BLACK);
 
+    app.statusBox = new Fl_Box(30, 412, 840, 24, "Ready. Add or drop files to begin.");
+    app.statusBox->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
+    app.statusBox->labelsize(12);
+
+    processTab->resizable(app.fileList);
     processTab->end();
 
     // Tab 2: Recent Files
     auto *recentTab = new Fl_Group(10, 35, 880, 555, "Recent Files");
     recentTab->begin();
+
+    // Top filter row: Search / Type (left)  |  spacer (right)
+    auto *filterRow = new Fl_Group(30, 55, 840, 32);
+    filterRow->begin();
 
     app.searchInput = new Fl_Input(90, 55, 360, 32, "Search:");
     app.searchInput->when(FL_WHEN_CHANGED);
@@ -648,7 +757,16 @@ int main(int argc, char **argv)
     app.filterChoice->value(0);
     app.filterChoice->callback(onFilterChanged, &app);
 
+    auto *filterSpacer = new Fl_Box(685, 55, 185, 32); // absorbs horizontal resize
+
+    filterRow->resizable(filterSpacer);
+    filterRow->end();
+
     app.recentTable = new RecentFilesTable(30, 105, 840, 410);
+
+    // Bottom button row: Open / Folder / Delete (left)  |  spacer  |  Clean Missing (right)
+    auto *recentBtnRow = new Fl_Group(30, 530, 840, 34);
+    recentBtnRow->begin();
 
     auto *openFileBtn = new Fl_Button(30, 530, 120, 34, "Open File");
     openFileBtn->callback(onOpenFile, &app);
@@ -659,18 +777,30 @@ int main(int argc, char **argv)
     auto *deleteBtn = new Fl_Button(300, 530, 120, 34, "Delete Entry");
     deleteBtn->callback(onDeleteEntry, &app);
 
+    auto *recentSpacer = new Fl_Box(425, 530, 300, 34); // absorbs horizontal resize
+
     auto *cleanBtn = new Fl_Button(730, 530, 140, 34, "Clean Missing");
     cleanBtn->callback(onCleanMissing, &app);
 
+    recentBtnRow->resizable(recentSpacer);
+    recentBtnRow->end();
+
+    recentTab->resizable(app.recentTable);
     recentTab->end();
     tabs->end();
 
+    auto *headerBar = new Fl_Group(10, 10, 880, 25);
+    headerBar->begin();
+    auto *headerSpacer = new Fl_Box(10, 10, 740, 25); // absorbs horizontal resize
     auto *btnUpdates = new Fl_Button(755, 11, 130, 22, "Check for Updates");
     btnUpdates->labelsize(11);
     btnUpdates->callback(onCheckUpdates);
+    headerBar->resizable(headerSpacer);
+    headerBar->end();
 
     window->resizable(tabs);
     window->end();
+    window->size_range(900, 600);
 
 #ifdef _WIN32
     HICON hIcon = static_cast<HICON>(LoadImageW(
