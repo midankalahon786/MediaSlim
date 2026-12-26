@@ -22,6 +22,16 @@ jobs:
       - name: Configure CMake
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
+      - name: Fix FLTK copysign conflict on MSVC
+        shell: pwsh
+        run: |
+          $mathHeader = "build/_deps/fltk-src/FL/math.h"
+          if (Test-Path $mathHeader) {
+            $content = Get-Content $mathHeader -Raw
+            $content = $content -replace '\bcopysign\s*\(', 'fltk_unused_copysign('
+            Set-Content $mathHeader $content
+          }
+
       - name: Build MediaSlim (Release)
         run: cmake --build build --config Release --parallel
 
@@ -51,7 +61,6 @@ jobs:
         shell: pwsh
         run: |
           choco install ffmpeg qpdf ghostscript.app innosetup -y --no-progress
-          # Refresh PATH in the current PowerShell session
           $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                       [System.Environment]::GetEnvironmentVariable("Path", "User")
 
